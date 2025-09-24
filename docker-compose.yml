@@ -1,0 +1,108 @@
+version: '3.9'
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-guest}
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodata:/data/db
+
+  ingestion-service:
+    build: ./ingestion-service
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+    ports:
+      - "8001:8000"
+    depends_on:
+      - rabbitmq
+
+  rag-service:
+    build: ./rag-service
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      CHROMA_DIR: ${CHROMA_DIR}
+      EMBED_MODEL: ${EMBED_MODEL}
+    volumes:
+      - chromadata:${CHROMA_DIR}
+    ports:
+      - "8002:8000"
+    depends_on:
+      - rabbitmq
+
+  rag-worker:
+    build: ./rag-service
+    command: ["python", "-m", "app.worker"]
+    environment:
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-guest}:${RABBITMQ_DEFAULT_PASS:-guest}@rabbitmq:5672/
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      CHROMA_DIR: ${CHROMA_DIR}
+      EMBED_MODEL: ${EMBED_MODEL}
+    volumes:
+      - chromadata:${CHROMA_DIR}
+    depends_on:
+      - rabbitmq
+
+  user-service:
+    build: ./user-service
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ALG: ${JWT_ALG}
+      TOKEN_EXPIRE_MINUTES: ${TOKEN_EXPIRE_MINUTES}
+    ports:
+      - "8003:8000"
+    depends_on:
+      - postgres
+
+  auth-service:
+    build: ./auth-service
+    environment:
+      MONGODB_URI: ${MONGODB_URI}
+      ACCESS_TOKEN_SECRET: ${ACCESS_TOKEN_SECRET}
+      REFRESH_TOKEN_SECRET: ${REFRESH_TOKEN_SECRET}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL}
+      NODE_ENV: production
+    ports:
+      - "8004:3000"
+    depends_on:
+      - mongodb
+
+  frontend:
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_AUTH_URL: http://localhost:8004/api/v1/auth
+      NEXT_PUBLIC_INGEST_URL: http://localhost:8001
+      NEXT_PUBLIC_RAG_URL: http://localhost:8002
+    ports:
+      - "3001:3001"
+    depends_on:
+      - auth-service
+      - ingestion-service
+      - rag-service
+
+volumes:
+  pgdata:
+  chromadata:
+  mongodata:
